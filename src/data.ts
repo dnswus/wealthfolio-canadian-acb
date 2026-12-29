@@ -1,0 +1,141 @@
+import type { Account, ActivityDetails, AddonContext } from "@wealthfolio/addon-sdk";
+import { type AssetInfo, CONFIG_KEY, type Config, parseConfig, resolveAccounts } from "./config";
+import { localDay } from "./engine/dates";
+import { calculate } from "./engine/engine";
+import { loadBankOfCanada, type RateTable, rateOn } from "./engine/fx";
+import type { EngineResult, Rate, Txn } from "./engine/types";
+
+type Api = AddonContext["api"];
+
+export interface Loaded {
+  accounts: Account[];
+  txns: Txn[];
+  assets: AssetInfo[];
+  tables: Map<string, RateTable>;
+  /** Wealthfolio's own rates, for days the Bank of Canada does not cover. */
+  fallback: Map<string, number>;
+  /** Set when the Bank of Canada could not be reached or was not approved. */
+  bankProblem: string | null;
+  today: string;
+}
+
+const isCash = (a: ActivityDetails) => !a.assetId || /^(\$?CASH\b|CASH[:-])/i.test(a.assetSymbol ?? "");
+const paired = (a: ActivityDetails) =>
+  !isCash(a) && (a.activityType.startsWith("TRANSFER_") || /^CONVERSION/i.test(a.subtype ?? ""));
+
+export function toTxn(a: ActivityDetails, timeZone: string, pairId?: string): Txn {
+  return {
+    id: a.id, accountId: a.accountId, date: localDay(a.date, timeZone), timestamp: a.date,
+    type: a.activityType, subtype: a.subtype ?? null, posted: !a.status || a.status === "POSTED",
+    assetId: a.assetId, symbol: a.assetSymbol || a.assetId, name: a.assetName ?? "",
+    quantity: a.quantity, unitPrice: a.unitPrice, amount: a.amount, fee: a.fee, tax: a.tax ?? null,
+    currency: a.currency, ...(pairId && { pairId }),
+  };
+}
+
+export async function loadConfig(api: Api): Promise<Config> {
+  return parseConfig(await api.storage.get(CONFIG_KEY));
+}
+export async function saveConfig(api: Api, config: Config): Promise<void> {
+  await api.storage.set(CONFIG_KEY, JSON.stringify(config));
+}
+
+/**
+ * Accounts the host does not list but whose transactions it still returns.
+ * They hold real purchases, so keep them in view.
+ */
+function withUnlisted(listed: Account[], activities: ActivityDetails[]): Account[] {
+  const known = new Set(listed.map((a) => a.id));
+  const extra = new Map<string, Account>();
+  for (const a of activities) {
+    if (known.has(a.accountId) || extra.has(a.accountId)) continue;
+    extra.set(a.accountId, {
+      id: a.accountId, name: a.accountName, currency: a.accountCurrency, accountType: "SECURITIES",
+      isDefault: false, isActive: false, isArchived: true, trackingMode: "TRANSACTIONS",
+    } as Account);
+  }
+  return [...listed, ...extra.values()];
+}
+
+const rateKey = (currency: string, date: string) => `${currency} ${date}`;
+
+export async function loadData(api: Api): Promise<Loaded> {
+  const [listed, activities, settings] = await Promise.all([
+    // Ask for archived accounts too, so they can be flagged. The published 3.14 types lack this argument.
+    (api.accounts.getAll as (includeArchived?: boolean) => Promise<Account[]>)(true),
+    api.activities.getAll(),
+    api.settings.get(),
+  ]);
+  const accounts = withUnlisted(listed, activities);
+  const timeZone = settings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const today = localDay(new Date().toISOString(), timeZone);
+
+  const pairs = new Map<string, string>();
+  const toPair = activities.filter(paired);
+  for (let i = 0; i < toPair.length; i += 8) {
+    await Promise.all(
+      toPair.slice(i, i + 8).map(async (a) => {
+        if (pairs.has(a.id)) return;
+        const pair = await api.activities.getTransferPair(a.id);
+        if (!pair) return;
+        pairs.set(pair.transferOut.id, pair.transferIn.id);
+        pairs.set(pair.transferIn.id, pair.transferOut.id);
+      }),
+    );
+  }
+  const txns = activities.filter((a) => !isCash(a)).map((a) => toTxn(a, timeZone, pairs.get(a.id)));
+
+  const assets = new Map<string, AssetInfo>();
+  for (const t of txns) if (!assets.has(t.assetId)) assets.set(t.assetId, { id: t.assetId, symbol: t.symbol, name: t.name, currency: t.currency });
+
+  const first = new Map<string, string>();
+  for (const t of txns) {
+    if (t.currency !== "CAD" && t.date < (first.get(t.currency) ?? "9999")) first.set(t.currency, t.date);
+  }
+  const tables = new Map<string, RateTable>();
+  let bankProblem: string | null = null;
+  await Promise.all(
+    [...first].map(async ([currency, from]) => {
+      try {
+        tables.set(currency, await loadBankOfCanada(currency, from, (url) => api.network.request({ url, timeoutSecs: 30 })));
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        bankProblem = code === "ADDON_HOST_NOT_APPROVED"
+          ? "This add-on is not allowed to reach www.bankofcanada.ca. To use official rates, open Settings > Add-ons, view this add-on's permissions and tick that address."
+          : `The Bank of Canada could not be reached (${error instanceof Error ? error.message : String(error)}).`;
+      }
+    }),
+  );
+
+  const missing = new Map<string, { fromCurrency: string; toCurrency: string; date: string }>();
+  for (const t of txns) {
+    if (t.currency === "CAD" || rateOn(tables.get(t.currency) ?? new Map(), t.date)) continue;
+    missing.set(rateKey(t.currency, t.date), { fromCurrency: t.currency, toCurrency: "CAD", date: t.date });
+  }
+  const fallback = new Map<string, number>();
+  if (missing.size > 0) {
+    for (const r of await api.exchangeRates.getRatesForDates([...missing.values()])) {
+      if (r.rate !== null) fallback.set(rateKey(r.fromCurrency, r.date), r.rate);
+    }
+  }
+  return { accounts, txns, assets: [...assets.values()], tables, fallback, bankProblem, today };
+}
+
+export function analyse(data: Loaded, config: Config): EngineResult {
+  const settings = resolveAccounts(data.accounts, config);
+  const withRows = new Set(data.txns.map((t) => t.accountId));
+  const rate = (currency: string, date: string): Rate | null => {
+    if (currency === "CAD") return { rate: 1, date, source: "cad" };
+    const bank = rateOn(data.tables.get(currency) ?? new Map(), date);
+    if (bank) return bank;
+    const own = data.fallback.get(rateKey(currency, date));
+    return own ? { rate: own, date, source: "wealthfolio" } : null;
+  };
+  return calculate({
+    accounts: data.accounts.map((a) => ({
+      id: a.id, name: a.name, ...settings.get(a.id)!,
+      hasTransactions: withRows.has(a.id) || (!a.isArchived && a.trackingMode !== "HOLDINGS"),
+    })),
+    txns: data.txns, spouses: config.spouses, sameSecurity: config.sameSecurity, rate, today: data.today,
+  });
+}

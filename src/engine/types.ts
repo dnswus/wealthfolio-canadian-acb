@@ -1,0 +1,134 @@
+import type Decimal from "decimal.js";
+
+/** How an account is treated for Canadian tax. */
+export type Treatment = "taxable" | "registered" | "ignore";
+
+export interface EngineAccount {
+  id: string;
+  name: string;
+  /** The person who owns the account. Pools are kept per owner. */
+  owner: string;
+  treatment: Treatment;
+  /** False when the transactions are not complete (holdings-only or archived accounts). */
+  hasTransactions: boolean;
+}
+
+/** One transaction, already reduced to plain values. Amounts are in `currency`. */
+export interface Txn {
+  id: string;
+  accountId: string;
+  /** Calendar day, YYYY-MM-DD. */
+  date: string;
+  /** Full timestamp, used only to order trades made on the same day. */
+  timestamp: string;
+  type: string;
+  subtype: string | null;
+  posted: boolean;
+  assetId: string;
+  symbol: string;
+  name: string;
+  quantity: string | null;
+  unitPrice: string | null;
+  /** Net cash: a purchase includes its fee, a sale has it taken off. */
+  amount: string | null;
+  fee: string | null;
+  tax: string | null;
+  currency: string;
+  /** The other half of a linked transfer or conversion. */
+  pairId?: string;
+}
+
+export interface Rate {
+  rate: Decimal.Value;
+  /** The day the rate was published. */
+  date: string;
+  source: "bank-of-canada" | "wealthfolio" | "cad";
+}
+
+export interface EngineInput {
+  accounts: EngineAccount[];
+  txns: Txn[];
+  /** Pairs of owners who are spouses or common-law partners. */
+  spouses: [string, string][];
+  /** Asset ids that are the same property for tax, e.g. DLR and DLR.U. */
+  sameSecurity: string[][];
+  rate: (currency: string, date: string) => Rate | null;
+  /** Today, YYYY-MM-DD. */
+  today: string;
+}
+
+export type NoteCode =
+  | "superficial"
+  | "superficial-lost"
+  | "superficial-shared"
+  | "superficial-split-holders"
+  | "superficial-other-holder"
+  | "window-open"
+  | "near-window"
+  | "year-end"
+  | "fallback-rate"
+  | "incomplete";
+
+export interface Note {
+  code: NoteCode;
+  text: string;
+}
+
+export interface Disposition {
+  id: string;
+  /** `roc` is the gain that arises when returns of capital exceed the cost. */
+  kind: "sale" | "roc";
+  date: string;
+  year: number;
+  owner: string;
+  accountId: string;
+  accountName: string;
+  symbol: string;
+  name: string;
+  /** Year of the first purchase since the position was last empty. */
+  yearAcquired: number | null;
+  units: Decimal;
+  currency: string;
+  rate: Decimal | null;
+  /** All in CAD, unrounded. */
+  proceeds: Decimal;
+  outlays: Decimal;
+  acb: Decimal;
+  /** Before any superficial loss is denied. */
+  gainBeforeRules: Decimal;
+  /** The part of a loss that is denied (positive). */
+  denied: Decimal;
+  /** The part of `denied` that no pool gets back, because a registered account rebought. */
+  lost: Decimal;
+  /** What counts for the year. */
+  gain: Decimal;
+  incomplete: boolean;
+  notes: Note[];
+}
+
+export interface Position {
+  owner: string;
+  key: string;
+  symbols: string[];
+  name: string;
+  units: Decimal;
+  acb: Decimal;
+  incomplete: boolean;
+}
+
+export type WarningLevel = "error" | "review" | "info";
+
+export interface Warning {
+  level: WarningLevel;
+  code: string;
+  text: string;
+  owner?: string;
+  symbol?: string;
+  date?: string;
+}
+
+export interface EngineResult {
+  dispositions: Disposition[];
+  positions: Position[];
+  warnings: Warning[];
+}
