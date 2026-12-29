@@ -116,6 +116,22 @@ export interface Position {
   incomplete: boolean;
 }
 
+/** Where shares are held today, registered accounts included. */
+export interface Held {
+  key: string;
+  assetId: string;
+  accountId: string;
+  accountName: string;
+  owner: string;
+  registered: boolean;
+  units: Decimal;
+}
+
+/** A purchase that can make a loss superficial, in today's units. */
+export interface Purchase extends Held {
+  date: string;
+}
+
 export type WarningLevel = "error" | "review" | "info";
 
 export interface Warning {
@@ -130,5 +146,7 @@ export interface Warning {
 export interface EngineResult {
   dispositions: Disposition[];
   positions: Position[];
+  held: Held[];
+  purchases: Purchase[];
   warnings: Warning[];
 }

@@ -8,6 +8,7 @@ An add-on for [Wealthfolio](https://github.com/wealthfolio/wealthfolio) that wor
 
 - **Pools cost per person.** Shares of the same security in two brokerages share one average cost. TFSA, RRSP, RESP and other registered accounts stay out of it.
 - **Finds superficial losses.** It looks 30 days either way for purchases by you or your spouse, registered accounts included. It denies the whole loss or part of it, and adds the denied part to the replacement shares.
+- **Checks before you sell.** For each taxable holding below its cost, it shows whether a sale today would be superficial, which purchase causes it, what selling only part would do, and the first safe dates to sell or buy back. It uses Wealthfolio's latest prices and assumes nobody buys in the next 30 days.
 - **Lists each year's sales** with proceeds, cost, outlays and gain or loss in CAD, and exports them with Schedule 3's columns.
 - **Uses Bank of Canada rates** for the day of each transaction.
 - **Only reads.** It never changes your transactions.

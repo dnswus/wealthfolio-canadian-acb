@@ -5,10 +5,12 @@ import {
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from "@wealthfolio/ui";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { calculate } from "../engine/engine";
 import { type Config, suggestGroups } from "../config";
-import { analyse, loadConfig, loadData, saveConfig } from "../data";
+import { engineInput, loadConfig, loadData, saveConfig } from "../data";
 import { ChecksTab } from "./checks-tab";
 import { PositionsTab } from "./positions-tab";
+import { PresaleTab } from "./presale-tab";
 import { SalesTab } from "./sales-tab";
 import { SetupTab } from "./setup-tab";
 
@@ -17,10 +19,11 @@ export default function AcbPage({ ctx }: { ctx: AddonContext }) {
   const [tab, setTab] = useState<string | null>(null);
   const config = useQuery({ queryKey: ["canadian-acb", "config"], queryFn: () => loadConfig(ctx.api) });
   const data = useQuery({ queryKey: ["canadian-acb", "data"], queryFn: () => loadData(ctx.api), staleTime: 60_000 });
-  const result = useMemo(
-    () => (data.data && config.data ? analyse(data.data, config.data) : null),
+  const input = useMemo(
+    () => (data.data && config.data ? engineInput(data.data, config.data) : null),
     [data.data, config.data],
   );
+  const result = useMemo(() => (input ? calculate(input) : null), [input]);
 
   const top = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -46,7 +49,7 @@ export default function AcbPage({ ctx }: { ctx: AddonContext }) {
       </Shell>
     );
   }
-  if (!result || !data.data || !config.data) {
+  if (!input || !result || !data.data || !config.data) {
     return (
       <Shell>
         <div className="space-y-3" aria-label="Loading">
@@ -84,13 +87,15 @@ export default function AcbPage({ ctx }: { ctx: AddonContext }) {
         </Alert>
       )}
       <Tabs value={current} onValueChange={setTab}>
-        <TabsList className="mb-4">
+        <TabsList className="mb-4" style={{ maxWidth: "100%", overflowX: "auto", justifyContent: "flex-start" }}>
           <TabsTrigger value="sales">Sales</TabsTrigger>
+          <TabsTrigger value="presale">Before you sell</TabsTrigger>
           <TabsTrigger value="positions">Cost base</TabsTrigger>
           <TabsTrigger value="checks">Checks{checks > 0 ? ` (${checks})` : ""}</TabsTrigger>
           <TabsTrigger value="setup">Setup</TabsTrigger>
         </TabsList>
         <TabsContent value="sales"><SalesTab ctx={ctx} result={result} today={data.data.today} onChecks={() => setTab("checks")} /></TabsContent>
+        <TabsContent value="presale"><PresaleTab ctx={ctx} data={data.data} input={input} result={result} /></TabsContent>
         <TabsContent value="positions"><PositionsTab positions={result.positions} /></TabsContent>
         <TabsContent value="checks"><ChecksTab warnings={result.warnings} /></TabsContent>
         <TabsContent value="setup">

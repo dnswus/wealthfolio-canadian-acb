@@ -5,8 +5,10 @@ import type {
   EngineAccount,
   EngineInput,
   EngineResult,
+  Held,
   Note,
   Position,
+  Purchase,
   Txn,
   Warning,
 } from "./types";
@@ -125,6 +127,8 @@ export function calculate(input: EngineInput): EngineResult {
   return {
     dispositions,
     positions: positions(),
+    held: held(),
+    purchases: purchases(),
     warnings: dedupe(warnings),
   };
 
@@ -777,6 +781,29 @@ export function calculate(input: EngineInput): EngineResult {
       accountId: ev.account.id, accountName: ev.account.name, symbol: ev.txn.symbol,
       name: ev.txn.name || ev.txn.symbol, currency: ev.txn.currency, ...values,
     };
+  }
+
+  function place(account: EngineAccount, assetId: string) {
+    return {
+      key: toKey(assetId), assetId, accountId: account.id, accountName: account.name, owner: account.owner,
+      registered: account.treatment === "registered",
+    };
+  }
+
+  function held(): Held[] {
+    return units.assets
+      .map(([accountId, assetId]) => ({ ...place(accounts.get(accountId)!, assetId), units: units.at(accountId, assetId, input.today) }))
+      .filter((h) => h.units.gt(EPS));
+  }
+
+  function purchases(): Purchase[] {
+    return events.flatMap((e) =>
+      e.kind === "acquire" && e.window && e.date <= input.today
+        ? [{
+            ...place(e.account, e.txn.assetId), date: e.date,
+            units: e.units.times(splitFactor(e.txn.assetId, input.today)).div(splitFactor(e.txn.assetId, e.date)),
+          }]
+        : []);
   }
 
   function positions(): Position[] {

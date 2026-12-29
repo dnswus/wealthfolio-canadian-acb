@@ -1,8 +1,8 @@
 {
   "id": "canadian-acb-addon",
   "name": "Canadian ACB",
-  "version": "0.1.0",
-  "description": "Pools adjusted cost base per person across taxable accounts, flags superficial losses and lists each year's sales for Schedule 3. Read-only.",
+  "version": "0.2.0",
+  "description": "Pools adjusted cost base per person across taxable accounts, flags superficial losses before and after a sale, and lists each year's sales for Schedule 3. Read-only.",
   "author": "dnswus",
   "license": "MIT",
   "main": "dist/addon.js",
@@ -27,6 +27,7 @@
   "permissions": [
     { "category": "accounts", "functions": ["getAll"], "purpose": "List your accounts so you can say who owns each one and whether it is taxable" },
     { "category": "activities", "functions": ["getAll", "getTransferPair"], "purpose": "Read transactions to calculate adjusted cost base. Nothing is changed" },
+    { "category": "portfolio", "functions": ["getHoldings"], "purpose": "Read current prices, to show what a sale today would mean" },
     { "category": "currency", "functions": ["getRatesForDates"], "purpose": "Fallback exchange rates when the Bank of Canada has none" },
     { "category": "settings", "functions": ["get"], "purpose": "Read your time zone, which decides the day a transaction falls on" },
     { "category": "files", "functions": ["openSaveDialog"], "purpose": "Save the CSV files you ask for" },

@@ -1,9 +1,9 @@
 import type { Account, ActivityDetails, AddonContext } from "@wealthfolio/addon-sdk";
 import { type AssetInfo, CONFIG_KEY, type Config, parseConfig, resolveAccounts } from "./config";
-import { localDay } from "./engine/dates";
-import { calculate } from "./engine/engine";
+import { addDays, localDay } from "./engine/dates";
 import { loadBankOfCanada, type RateTable, rateOn } from "./engine/fx";
-import type { EngineResult, Rate, Txn } from "./engine/types";
+import type { Quote } from "./engine/presale";
+import type { EngineInput, Rate, Txn } from "./engine/types";
 
 type Api = AddonContext["api"];
 
@@ -121,7 +121,7 @@ export async function loadData(api: Api): Promise<Loaded> {
   return { accounts, txns, assets: [...assets.values()], tables, fallback, bankProblem, today };
 }
 
-export function analyse(data: Loaded, config: Config): EngineResult {
+export function engineInput(data: Loaded, config: Config): EngineInput {
   const settings = resolveAccounts(data.accounts, config);
   const withRows = new Set(data.txns.map((t) => t.accountId));
   const rate = (currency: string, date: string): Rate | null => {
@@ -131,11 +131,43 @@ export function analyse(data: Loaded, config: Config): EngineResult {
     const own = data.fallback.get(rateKey(currency, date));
     return own ? { rate: own, date, source: "wealthfolio" } : null;
   };
-  return calculate({
+  return {
     accounts: data.accounts.map((a) => ({
       id: a.id, name: a.name, ...settings.get(a.id)!,
       hasTransactions: withRows.has(a.id) || (!a.isArchived && a.trackingMode !== "HOLDINGS"),
     })),
     txns: data.txns, spouses: config.spouses, sameSecurity: config.sameSecurity, rate, today: data.today,
-  });
+  };
+}
+
+/** Latest prices from Wealthfolio, each with today's rate to CAD. */
+export async function loadQuotes(api: Api, data: Loaded): Promise<Map<string, Quote>> {
+  const quotes = new Map<string, Quote>();
+  const holdings = await api.portfolio.getHoldings("TOTAL");
+  const currencies = [...new Set(holdings.map((h) => h.localCurrency))];
+  const rates = new Map<string, Rate>([["CAD", { rate: 1, date: data.today, source: "cad" }]]);
+  await Promise.all(currencies.map(async (currency) => {
+    if (currency === "CAD") return;
+    let rate = rateOn(data.tables.get(currency) ?? new Map(), data.today);
+    if (!rate) {
+      try {
+        const table = await loadBankOfCanada(currency, addDays(data.today, -10), (url) => api.network.request({ url, timeoutSecs: 30 }));
+        rate = rateOn(table, data.today);
+      } catch { /* Wealthfolio's rate is used below, and the page already says why. */ }
+    }
+    if (!rate) {
+      const [own] = await api.exchangeRates.getRatesForDates([{ fromCurrency: currency, toCurrency: "CAD", date: data.today }]);
+      if (own?.rate) rate = { rate: own.rate, date: data.today, source: "wealthfolio" };
+    }
+    if (rate) rates.set(currency, rate);
+  }));
+  for (const h of holdings) {
+    const id = h.instrument?.id;
+    const value = h.marketValue.local;
+    const rate = rates.get(h.localCurrency);
+    // Value over quantity, so that a price quoted per 100 or in pence still comes out right.
+    if (!id || !rate || !value || value <= 0 || !(h.quantity > 0)) continue;
+    quotes.set(id, { price: value / h.quantity, currency: h.localCurrency, rate });
+  }
+  return quotes;
 }
