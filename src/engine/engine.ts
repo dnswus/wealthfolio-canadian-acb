@@ -1,6 +1,7 @@
 import Decimal from "decimal.js";
 import { addDays, approximateSettlement, daysBetween, yearOf } from "./dates";
 import type {
+  CostPoint,
   Disposition,
   EngineAccount,
   EngineInput,
@@ -52,7 +53,7 @@ type Ev = Base &
     | { kind: "split"; ratio: Dec }
     | { kind: "acquire"; units: Dec; cost: Dec | null; window: boolean }
     | { kind: "sell"; units: Dec; proceeds: Dec | null; outlays: Dec }
-    | { kind: "roc" | "notional"; amount: Dec | null }
+    | { kind: "roc" | "notional"; amount: Dec | null; slip?: "unit" | "total" }
     | { kind: "move"; units: Dec; to: EngineAccount; toAsset: string }
     | { kind: "spouse"; units: Dec; to: EngineAccount; toAsset: string }
     | { kind: "leave"; units: Dec }
@@ -79,6 +80,7 @@ interface Pool {
 export function calculate(input: EngineInput): EngineResult {
   const warnings: Warning[] = [];
   const dispositions: Disposition[] = [];
+  const costs: CostPoint[] = [];
   const accounts = new Map(
     input.accounts.filter((a) => a.treatment !== "ignore").map((a) => [a.id, a]),
   );
@@ -122,10 +124,12 @@ export function calculate(input: EngineInput): EngineResult {
   const events = toEvents();
   const splits = collectSplits();
   const units = replayUnits();
+  checkSlips();
   runPools();
 
   return {
     dispositions,
+    costs,
     positions: positions(),
     held: held(),
     purchases: purchases(),
@@ -212,7 +216,54 @@ export function calculate(input: EngineInput): EngineResult {
     const seqOf = new Map(txns.map((t, i) => [t.id, i]));
     pairTransfers(transfers, out, seqOf);
     pairConversions(conversions, out, seqOf);
+    slipEvents(out);
     return sortEvents(out);
+  }
+
+  /** Slips act before that day's trades, and reinvested amounts before returns of capital. */
+  function slipEvents(out: Ev[]) {
+    const owners = new Map<string, EngineAccount>();
+    for (const a of accounts.values()) if (a.treatment === "taxable" && !owners.has(a.owner)) owners.set(a.owner, a);
+    for (const slip of input.slips ?? []) {
+      for (const [owner, account] of owners) {
+        if (slip.basis === "total" && slip.owner !== owner) continue;
+        const txn: Txn = {
+          id: `slip:${slip.id}:${owner}`, accountId: account.id, date: slip.date, timestamp: slip.date, type: "SLIP", subtype: null,
+          posted: true, assetId: slip.assetId, symbol: slip.symbol, name: "", quantity: null, unitPrice: null, amount: null,
+          fee: null, tax: null, currency: slip.currency,
+        };
+        const base = { txn, account, key: toKey(slip.assetId), date: slip.date, seq: 0, slip: slip.basis };
+        const reinvested = num(slip.reinvested);
+        const roc = num(slip.roc);
+        if (reinvested && !reinvested.isZero()) out.push({ ...base, kind: "notional", rank: -2, amount: reinvested });
+        if (roc && !roc.isZero()) out.push({ ...base, kind: "roc", rank: -1, amount: roc });
+      }
+    }
+  }
+
+  /** Slips that repeat what is already recorded, or that come after a sale they should have changed. */
+  function checkSlips() {
+    const seen = new Set<string>();
+    for (const slip of input.slips ?? []) {
+      const key = toKey(slip.assetId);
+      const year = slip.date.slice(0, 4);
+      const about = { symbol: slip.symbol, date: slip.date };
+      const add = (code: string, text: string) => warnings.push({ level: "review", code, text, ...about });
+      if (events.some((e) => (e.kind === "roc" || e.kind === "notional") && !e.slip && e.account.treatment === "taxable" &&
+        e.key === key && e.date.startsWith(year) && (slip.basis === "unit" || e.account.owner === slip.owner))) {
+        add("slip-duplicate", `${slip.symbol}: Wealthfolio already has a return of capital or reinvested distribution in ${year}, and there is a T3 entry too. Check that the same amount is not counted twice.`);
+      }
+      const id = [key, slip.date, slip.basis === "unit" ? "" : slip.owner].join("|");
+      if (seen.has(id)) add("slip-duplicate", `${slip.symbol}: there are two T3 entries for ${slip.date}. Check that the same amount is not counted twice.`);
+      seen.add(id);
+      if (slip.basis !== "total") continue;
+      if ((input.slips ?? []).some((s) => s.basis === "unit" && toKey(s.assetId) === key && s.date.startsWith(year))) {
+        add("slip-duplicate", `${slip.symbol}: ${year} has both per-unit and total T3 entries. Check that the same amount is not counted twice.`);
+      }
+      const sale = events.find((e) => e.kind === "sell" && e.key === key && e.account.owner === slip.owner &&
+        e.account.treatment === "taxable" && e.date.startsWith(year) && e.date < slip.date);
+      if (sale) add("slip-after-sale", `${slip.symbol}: ${slip.owner} sold some on ${sale.date}, before the T3 total dated ${slip.date}, so that sale's gain does not include it. For an exact result, enter each distribution per unit on its own date.`);
+    }
   }
 
   function pairTransfers(transfers: Txn[], out: Ev[], seqOf: Map<string, number>) {
@@ -469,8 +520,23 @@ export function calculate(input: EngineInput): EngineResult {
     };
 
     const done = new Set<Ev>();
+    const known = new Map<Pool, string>();
+    /** Note the pools whose cost changed, once a day is over. */
+    const closeDay = (day: string) => {
+      for (const pool of pools.values()) {
+        const now = `${pool.cost.toString()} ${pool.incomplete}`;
+        if (known.get(pool) === now || (!known.has(pool) && pool.cost.isZero() && !pool.incomplete)) continue;
+        known.set(pool, now);
+        costs.push({ owner: pool.owner, key: pool.key, date: day, cost: pool.cost, incomplete: pool.incomplete });
+      }
+    };
+    let day = events[0]?.date ?? "";
     events.forEach((ev, index) => {
       const { account, txn, date } = ev;
+      if (date !== day) {
+        closeDay(day);
+        day = date;
+      }
       if (ev.kind === "split") {
         // Units are pooled per person but splits are booked per account.
         if (account.treatment !== "taxable") return;
@@ -480,6 +546,15 @@ export function calculate(input: EngineInput): EngineResult {
         return;
       }
       if (account.treatment !== "taxable") return;
+      if ((ev.kind === "roc" || ev.kind === "notional") && ev.slip) {
+        const held = pools.get(`${account.owner}\u0000${ev.key}`);
+        if (!held || held.units.lt(EPS)) {
+          // Per-unit entries cover everyone, including those who held none that day.
+          if (ev.slip === "total") warn("review", "slip-empty", `${txn.symbol}: the T3 entry dated ${date} was skipped because ${account.owner} held none just before that day. Use a date when it was still held.`, txn);
+          return;
+        }
+        if (ev.slip === "unit") ev = { ...ev, amount: ev.amount!.times(held.units) };
+      }
       const pool = poolOf(account.owner, ev.key, txn);
 
       switch (ev.kind) {
@@ -550,6 +625,8 @@ export function calculate(input: EngineInput): EngineResult {
           break; // Same person, same pool.
       }
     });
+
+    if (events.length > 0) closeDay(day);
 
     for (const pool of pools.values()) {
       if (pool.pending.gt(0)) {
@@ -641,7 +718,7 @@ export function calculate(input: EngineInput): EngineResult {
     function allocate(denied: Dec, sl: Superficial, ev: Ev, index: number, seller: Pool, notes: Note[]): Dec {
       let lost = ZERO;
       if (sl.holders.length === 0) {
-        const text = `${denied.toFixed(2)} CAD was denied because identical shares were still held, but whoever bought in the 30 days kept none of theirs. It was not added to any cost base, and the loss may be allowed. Ask an accountant about this one.`;
+        const text = `${denied.toFixed(2)} CAD was denied because identical shares were still held, but whoever bought in the 30 days kept none of theirs. It was not added to any cost base, and the loss may be allowed. Check this one by hand.`;
         notes.push({ code: "superficial-other-holder", text });
         warn("review", "superficial-unallocated", `Sale of ${ev.txn.symbol} on ${ev.date}: ${text}`, ev.txn);
         return lost;
@@ -777,7 +854,7 @@ export function calculate(input: EngineInput): EngineResult {
 
   function row(ev: Ev, kind: Disposition["kind"], values: Pick<Disposition, "units" | "rate" | "proceeds" | "outlays" | "acb" | "gainBeforeRules" | "denied" | "lost" | "gain" | "yearAcquired" | "incomplete" | "notes">): Disposition {
     return {
-      id: ev.txn.id, kind, date: ev.date, year: yearOf(ev.date), owner: ev.account.owner,
+      id: ev.txn.id, key: ev.key, kind, date: ev.date, year: yearOf(ev.date), owner: ev.account.owner,
       accountId: ev.account.id, accountName: ev.account.name, symbol: ev.txn.symbol,
       name: ev.txn.name || ev.txn.symbol, currency: ev.txn.currency, ...values,
     };

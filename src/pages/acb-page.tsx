@@ -13,6 +13,11 @@ import { PositionsTab } from "./positions-tab";
 import { PresaleTab } from "./presale-tab";
 import { SalesTab } from "./sales-tab";
 import { SetupTab } from "./setup-tab";
+import { SlipsTab } from "./slips-tab";
+import { T1135Tab } from "./t1135-tab";
+
+/** On a phone the tabs scroll sideways instead of squeezing together. */
+const KEEP = { flex: "0 0 auto" } as const;
 
 export default function AcbPage({ ctx }: { ctx: AddonContext }) {
   const client = useQueryClient();
@@ -88,15 +93,19 @@ export default function AcbPage({ ctx }: { ctx: AddonContext }) {
       )}
       <Tabs value={current} onValueChange={setTab}>
         <TabsList className="mb-4" style={{ maxWidth: "100%", overflowX: "auto", justifyContent: "flex-start" }}>
-          <TabsTrigger value="sales">Sales</TabsTrigger>
-          <TabsTrigger value="presale">Before you sell</TabsTrigger>
-          <TabsTrigger value="positions">Cost base</TabsTrigger>
-          <TabsTrigger value="checks">Checks{checks > 0 ? ` (${checks})` : ""}</TabsTrigger>
-          <TabsTrigger value="setup">Setup</TabsTrigger>
+          <TabsTrigger style={KEEP} value="sales">Sales</TabsTrigger>
+          <TabsTrigger style={KEEP} value="presale">Before you sell</TabsTrigger>
+          <TabsTrigger style={KEEP} value="positions">Cost base</TabsTrigger>
+          <TabsTrigger style={KEEP} value="slips">T3 slips</TabsTrigger>
+          <TabsTrigger style={KEEP} value="t1135">T1135</TabsTrigger>
+          <TabsTrigger style={KEEP} value="checks">Checks{checks > 0 ? ` (${checks})` : ""}</TabsTrigger>
+          <TabsTrigger style={KEEP} value="setup">Setup</TabsTrigger>
         </TabsList>
         <TabsContent value="sales"><SalesTab ctx={ctx} result={result} today={data.data.today} onChecks={() => setTab("checks")} /></TabsContent>
         <TabsContent value="presale"><PresaleTab ctx={ctx} data={data.data} input={input} result={result} /></TabsContent>
         <TabsContent value="positions"><PositionsTab positions={result.positions} /></TabsContent>
+        <TabsContent value="slips"><SlipsTab data={data.data} input={input} result={result} config={config.data} onSave={save} /></TabsContent>
+        <TabsContent value="t1135"><T1135Tab data={data.data} input={input} result={result} config={config.data} onSave={save} onChecks={() => setTab("checks")} /></TabsContent>
         <TabsContent value="checks"><ChecksTab warnings={result.warnings} /></TabsContent>
         <TabsContent value="setup">
           <SetupTab
@@ -109,7 +118,7 @@ export default function AcbPage({ ctx }: { ctx: AddonContext }) {
         </TabsContent>
       </Tabs>
       <p className="text-muted-foreground mt-6 text-xs">
-        Not tax advice. Check these figures against your slips and statements, or with an accountant, before you file.
+        Not tax advice. Check these figures against your slips and statements before you file.
       </p>
     </Shell>
   );
@@ -117,7 +126,7 @@ export default function AcbPage({ ctx }: { ctx: AddonContext }) {
 
 const Shell = ({ children }: { children: React.ReactNode }) => (
   <Page>
-    <PageHeader heading="Canadian ACB" />
+    <PageHeader heading="Canadian Tax Toolkit" />
     <PageContent>{children}</PageContent>
   </Page>
 );

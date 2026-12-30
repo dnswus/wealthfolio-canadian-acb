@@ -45,6 +45,27 @@ export interface Rate {
   source: "bank-of-canada" | "wealthfolio" | "cad";
 }
 
+/**
+ * What a T3 slip, or a fund's yearly tax breakdown, does to cost. Kept in the
+ * add-on's own settings, so nothing is written to Wealthfolio.
+ */
+export interface Slip {
+  id: string;
+  assetId: string;
+  symbol: string;
+  /** Ex-dividend date. Units bought that day do not get the distribution. */
+  date: string;
+  /** `unit` applies to everyone who held it; `total` is one person's slip. */
+  basis: "unit" | "total";
+  /** Only for `total`. */
+  owner: string;
+  currency: string;
+  /** Box 42. A negative amount adds to cost. */
+  roc: string;
+  /** Distribution kept in the fund without handing out new units. */
+  reinvested: string;
+}
+
 export interface EngineInput {
   accounts: EngineAccount[];
   txns: Txn[];
@@ -52,6 +73,9 @@ export interface EngineInput {
   spouses: [string, string][];
   /** Asset ids that are the same property for tax, e.g. DLR and DLR.U. */
   sameSecurity: string[][];
+  /** Asset ids of different funds that follow the same index. Never pooled; only used to warn. */
+  sameIndex?: string[][];
+  slips?: Slip[];
   rate: (currency: string, date: string) => Rate | null;
   /** Today, YYYY-MM-DD. */
   today: string;
@@ -76,6 +100,8 @@ export interface Note {
 
 export interface Disposition {
   id: string;
+  /** The security, after grouping listings. */
+  key: string;
   /** `roc` is the gain that arises when returns of capital exceed the cost. */
   kind: "sale" | "roc";
   date: string;
@@ -143,7 +169,17 @@ export interface Warning {
   date?: string;
 }
 
+/** A pool's cost at the end of a day on which it changed. */
+export interface CostPoint {
+  owner: string;
+  key: string;
+  date: string;
+  cost: Decimal;
+  incomplete: boolean;
+}
+
 export interface EngineResult {
+  costs: CostPoint[];
   dispositions: Disposition[];
   positions: Position[];
   held: Held[];
