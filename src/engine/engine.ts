@@ -249,9 +249,15 @@ export function calculate(input: EngineInput): EngineResult {
       const year = slip.date.slice(0, 4);
       const about = { symbol: slip.symbol, date: slip.date };
       const add = (code: string, text: string) => warnings.push({ level: "review", code, text, ...about });
-      if (events.some((e) => (e.kind === "roc" || e.kind === "notional") && !e.slip && e.account.treatment === "taxable" &&
-        e.key === key && e.date.startsWith(year) && (slip.basis === "unit" || e.account.owner === slip.owner))) {
-        add("slip-duplicate", `${slip.symbol}: Wealthfolio already has a return of capital or reinvested distribution in ${year}, and there is a T3 entry too. Check that the same amount is not counted twice.`);
+      // Brokers book a year's reinvested distribution as late as the next winter.
+      const from = `${year}-04-01`;
+      const to = `${Number(year) + 1}-03-31`;
+      const recorded = events.filter((e) => (e.kind === "roc" || e.kind === "notional") && !e.slip && e.account.treatment === "taxable" &&
+        e.key === key && (slip.basis === "unit" || e.account.owner === slip.owner) &&
+        ((e.date >= from && e.date <= to) || Math.abs(daysBetween(slip.date, e.date)) <= 45));
+      if (recorded.length > 0) {
+        const list = recorded.map((e) => `${(e as { amount: Dec | null }).amount?.toFixed(2) ?? "?"} ${e.txn.currency} on ${e.date} in ${e.account.name}`).join(", ");
+        add("slip-duplicate", `${slip.symbol}: Wealthfolio already records ${list}. If that is the same distribution as the T3 entry dated ${slip.date}, remove the entry. If another account held the fund and records nothing, enter only that account's part, as one person's total.`);
       }
       const id = [key, slip.date, slip.basis === "unit" ? "" : slip.owner].join("|");
       if (seen.has(id)) add("slip-duplicate", `${slip.symbol}: there are two T3 entries for ${slip.date}. Check that the same amount is not counted twice.`);

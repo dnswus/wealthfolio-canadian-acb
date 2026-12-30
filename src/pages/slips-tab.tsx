@@ -66,7 +66,7 @@ export function SlipsTab({ data, input, result, config, onSave }: {
             <Picker label="Amounts are" value={form.basis} onChange={(basis) => set({ basis })}
               options={[{ value: "unit", label: "Per unit, for everyone" }, { value: "total", label: "One person's total" }]} />
             {form.basis === "total" && <Picker label="Person" value={owner} onChange={(o) => set({ owner: o })} options={owners.map((o) => ({ value: o, label: o }))} />}
-            <Field label="Ex-dividend date" type="date" width="10.5rem" value={form.date} onChange={(date) => set({ date })} />
+            <Field label={form.basis === "unit" ? "Ex-dividend date" : "Last distribution date"} type="date" width="10.5rem" value={form.date} onChange={(date) => set({ date })} />
           </div>
           <div className="flex flex-wrap items-end gap-3">
             <Field label={`Return of capital${per} (box 42)`} type="number" value={form.roc} onChange={(roc) => set({ roc })} placeholder="0.00" width="13rem" />
@@ -77,6 +77,8 @@ export function SlipsTab({ data, input, result, config, onSave }: {
           {status && <p role="alert" className="text-destructive text-sm">{status}</p>}
           <ul className="text-muted-foreground list-disc space-y-1 text-xs" style={{ paddingLeft: "1.1rem" }}>
             <li>Per unit is the most exact: use the fund company's yearly tax breakdown and add each distribution on its own date.</li>
+            <li>For one person's total, use the fund's last distribution date in the year on which they still held it.</li>
+            <li>Some brokers, Wealthsimple among them, already export these as "adjusted cost base entry only" rows. Don't enter those again.</li>
             <li>A slip from a broker can cover several funds. Enter only this fund's part.</li>
             <li>If box 42 is negative or in brackets, enter it as negative. It then adds to your cost, so do not enter the same amount as reinvested too.</li>
             <li>Leave out dividends reinvested into new units (DRIP). Those purchases already count.</li>

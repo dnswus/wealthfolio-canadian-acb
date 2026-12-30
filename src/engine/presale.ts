@@ -168,14 +168,14 @@ export function candidates(input: EngineInput, base: EngineResult, quotes: Quote
     const test = all ?? trySale(input, base.held, owner, key, null, new Map(own.map((h) => [h.assetId, PENNY])));
     const times = new Map<string, number>();
     for (const p of buys) if (p.date >= addDays(input.today, -90)) times.set(p.accountName, (times.get(p.accountName) ?? 0) + 1);
-    const last = buys[0]?.date;
+    const last = [buys[0]?.date, similar.recent[0]?.date].filter((d) => d !== undefined).sort().at(-1);
     const safe = last ? addDays(last, SAFE) : null;
     list.push({
       position, all, recent, similar,
       outlook: recent.length === 0 ? (similar.recent.length > 0 ? "similar" : "clear") : test?.denied.gt(0) ? "risk" : "all-or-wait",
       elsewhere: base.held.filter((h) => h.key === key && people.has(h.owner) && (h.registered || h.owner !== owner)),
       habits: [...times].filter(([, n]) => n > 1).map(([accountName, n]) => ({ accountName, times: n })),
-      safeToSell: recent.length > 0 && safe && safe > input.today ? safe : null,
+      safeToSell: recent.length + similar.recent.length > 0 && safe && safe > input.today ? safe : null,
     });
   }
   const size = (c: Candidate) => c.all?.gainBeforeRules.toNumber() ?? 0;

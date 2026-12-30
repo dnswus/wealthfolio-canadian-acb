@@ -61,6 +61,12 @@ describe("T3 slips", () => {
     expect(codes(run([account("A")], [rows[0]!], { slips: [slip({ roc: "1" }), slip({ id: "t", roc: "1" })] }).warnings)).toContain("slip-duplicate");
     expect(codes(run([account("A")], rows, { slips: [slip({ roc: "0.5", date: "2025-06-30" })] }).warnings)).not.toContain("slip-duplicate");
   });
+  it("notices a distribution the broker booked the next January, but not an older one", () => {
+    const rows = [buy("A", "2025-01-06", 10, 100), txn("A", "2026-01-05", "ADJUSTMENT", null, 6, { subtype: "NOTIONAL_DISTRIBUTION" })];
+    const warned = (date: string) => run([account("A")], rows, { slips: [slip({ reinvested: "0.6", date })] }).warnings.find((w) => w.code === "slip-duplicate")?.text;
+    expect(warned("2025-12-30")).toContain("6.00 CAD on 2026-01-05 in A");
+    expect(warned("2026-12-30")).toBeUndefined();
+  });
   it("follows splits", () => {
     const r = run([account("A")], [buy("A", "2026-01-05", 10, 100), txn("A", "2026-03-02", "SPLIT", null, 2)], { slips: [slip({ roc: "1" })] });
     expect(acb(r)).toBe(80);
@@ -161,6 +167,7 @@ describe("funds on the same index", () => {
     expect(c!.outlook).toBe("similar");
     expect(c!.similar.recent.map((p) => p.accountName)).toEqual(["T"]);
     expect(c!.similar.held).toHaveLength(1);
+    expect(c!.safeToSell).toBe("2026-07-24");
     expect(money(c!.all!.denied)).toBe(0);
     expect(candidates(input, run(accounts, rows, input), new Map()).list).toHaveLength(1);
   });
